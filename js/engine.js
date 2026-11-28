@@ -632,14 +632,18 @@
       vec3 v = normalize(u_eye - p), hv = normalize(u_sun + v);
       col = col * 0.75 + u_skyCol * 0.3 + u_sunCol * pow(max(dot(n, hv), 0.0), 120.0) * sh;
     }
-    // POINT LIGHTS: they fall off to nothing at their reach. The first eight are uniforms (a loop the compiler can
-    // unroll, as cheap as it always was); the rest are read from the table: rows 0 position and reach, 1 colour and
+    // POINT LIGHTS: they fall off to nothing at their reach. The first eight are uniforms (no texture read for the
+    // common case); the rest are read from the table: rows 0 position and reach, 1 colour and
     // occlusion, 2 the halo.
     vec3 irr = vec3(0.0), halo = vec3(0.0); float dist = length(p - u_eye);
-    for (int i = 0; i < 8; i++) { if (u_lamp[i].w > 0.0) lamp(u_lamp[i], u_lampCol[i], u_lampHalo[i], p, n, ray, dist, irr, halo); }
-    for (int i = 8; i < ${LIGHTS}; i++) {
+    // (one loop, bounded by the count and broken out of first, so lamp() is written into the program once: a
+    // constant loop of eight with no break was unrolled by Direct3D's compiler, eight copies of lamp() and its walk)
+    for (int i = 0; i < ${LIGHTS}; i++) {
       if (i >= u_nl) break;
-      lamp(texelFetch(u_lt, ivec2(i, 0), 0), texelFetch(u_lt, ivec2(i, 1), 0), texelFetch(u_lt, ivec2(i, 2), 0).x, p, n, ray, dist, irr, halo);
+      vec4 L, C; float hk;
+      if (i < 8) { int j = min(i, 7); L = u_lamp[j]; C = u_lampCol[j]; hk = u_lampHalo[j]; }
+      else { L = texelFetch(u_lt, ivec2(i, 0), 0); C = texelFetch(u_lt, ivec2(i, 1), 0); hk = texelFetch(u_lt, ivec2(i, 2), 0).x; }
+      if (L.w > 0.0) lamp(L, C, hk, p, n, ray, dist, irr, halo);
     }
     // CONE LIGHTS: the pool where the beam lands, and the beam in the air, marched in 12 steps along the part of the
     // view ray inside the cone's bounding sphere (each pixel starts its steps at a different offset). Compiled only
@@ -987,10 +991,12 @@
 
     // POINT LIGHTS: the first eight from uniforms, the rest from the table
     vec3 irr = vec3(0.0), warm = vec3(0.0), spec = vec3(0.0), halo = vec3(0.0);
-    for (int i = 0; i < 8; i++) { if (u_lamp[i].w > 0.0) lamp(u_lamp[i], u_lampCol[i], u_lampHalo[i], p, n, ray, dist, wet, KM, irr, warm, spec, halo); }
-    for (int i = 8; i < ${LIGHTS}; i++) {
+    for (int i = 0; i < ${LIGHTS}; i++) {      // (one loop: see the day model's)
       if (i >= u_nl) break;
-      lamp(texelFetch(u_lt, ivec2(i, 0), 0), texelFetch(u_lt, ivec2(i, 1), 0), texelFetch(u_lt, ivec2(i, 2), 0).x, p, n, ray, dist, wet, KM, irr, warm, spec, halo);
+      vec4 L, C; float hk;
+      if (i < 8) { int j = min(i, 7); L = u_lamp[j]; C = u_lampCol[j]; hk = u_lampHalo[j]; }
+      else { L = texelFetch(u_lt, ivec2(i, 0), 0); C = texelFetch(u_lt, ivec2(i, 1), 0); hk = texelFetch(u_lt, ivec2(i, 2), 0).x; }
+      if (L.w > 0.0) lamp(L, C, hk, p, n, ray, dist, wet, KM, irr, warm, spec, halo);
     }
   #if LIGHTMAP_ON
     vec2 lu = (p.xy - u_lmBox.xy) / u_lmBox.zw;
