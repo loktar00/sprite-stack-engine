@@ -712,6 +712,14 @@ from frame to frame) with the rest on. On the desktop of the tables here, the fi
 went from 6 to 13 ms to under 1 ms; a game reported 140 to 190 ms before warming. The demo warms what its
 address asks for (`?nowarm=1` to see the difference).
 
+`E.warm(features, { async: true })` does the same without waiting for the driver: the first call starts every
+compile and link, each later call finishes the ones the driver has done and returns true when all are ready, so a
+game calls it once a frame (a loading screen, the first seconds of a mission) until it does. With
+`KHR_parallel_shader_compile` (Chrome on Windows has it, and ANGLE on OpenGL) the driver compiles on its own threads:
+warming a night floor with cones, rings, rows and both maps took one 718 ms frame the old way and 28 frames of under
+1 ms each this way. Without the extension it finishes one program a call, so a frame waits for at most one program
+(about 240 ms for the largest night build on the desktop of these tables) instead of all of them.
+
 ### Night, and the film look
 
 ![The village by a low moon, through the night model and the film post](media/night.png)

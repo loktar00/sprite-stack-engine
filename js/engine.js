@@ -1209,18 +1209,30 @@
     const timerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
 
-    function program(vs, fs) {
-      const p = gl.createProgram();
-      [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (s) {
-        const sh = gl.createShader(s[0]); gl.shaderSource(sh, s[1]); gl.compileShader(sh);
-        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
-        gl.attachShader(p, sh);
-      });
-      gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-      const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-      for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace('[0]', ''); u[name] = gl.getUniformLocation(p, name); }
-      return { p: p, u: u };
+    // A program: compiled and linked, its uniforms found. Asking whether a compile or a link worked makes the
+    // browser wait for it, so start() only starts both (the driver can do them on its own threads where
+    // KHR_parallel_shader_compile is there), and finish() asks, when the program is first used, or when
+    // done() says the driver has finished (see E.warm's async form).
+    const parallel = gl.getExtension('KHR_parallel_shader_compile'), COMPLETE = 0x91B1;
+    let startOnly = false;
+    function start(vs, fs) {
+      const p = gl.createProgram(), sh = [];
+      [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(function (s) { const h = gl.createShader(s[0]); gl.shaderSource(h, s[1]); gl.compileShader(h); gl.attachShader(p, h); sh.push(h); });
+      gl.linkProgram(p);
+      return { p: p, u: null, pending: true, sh: sh, warmed: false };
     }
+    function finish(o) {
+      if (!o.pending) return o;
+      if (!gl.getProgramParameter(o.p, gl.LINK_STATUS)) {
+        const bad = o.sh.filter(function (h) { return !gl.getShaderParameter(h, gl.COMPILE_STATUS); });
+        throw new Error(bad.length ? gl.getShaderInfoLog(bad[0]) : gl.getProgramInfoLog(o.p));
+      }
+      const u = {}, n = gl.getProgramParameter(o.p, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(o.p, i).name.replace('[0]', ''); u[name] = gl.getUniformLocation(o.p, name); }
+      o.u = u; o.pending = false; o.sh = null; return o;
+    }
+    function done(o) { return !o.pending || (parallel ? !!gl.getProgramParameter(o.p, COMPLETE) : false); }
+    function program(vs, fs) { return finish(start(vs, fs)); }
     function texture(w, h, internal, format, type, data, filter) {
       const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -1235,8 +1247,8 @@
     // Builds of a shader with some of its #define NAME 0 switched to 1, made the first time they are needed.
     const variants = {};
     function variant(key, vs, fs, on) {
-      if (!variants[key]) { let src = fs; on.forEach(function (d) { src = src.split('#define ' + d + ' 0').join('#define ' + d + ' 1'); }); variants[key] = program(vs, src); }
-      return variants[key];
+      if (!variants[key]) { let src = fs; on.forEach(function (d) { src = src.split('#define ' + d + ' 0').join('#define ' + d + ' 1'); }); variants[key] = start(vs, src); }
+      return startOnly ? variants[key] : finish(variants[key]);      // (a frame that needs it waits for it; E.warm's async form does not)
     }
     // the slice pass for palette rows and self-shading: voxel, flat or impostor
     function gProgram(kind, rows, self) {
@@ -1344,8 +1356,14 @@
     // frame, so every combination of them is made; the rest are taken to stay on once they are set. Each program
     // is drawn once into a 1 x 1 target, so the driver does its own part now too. Returns how many were made.
     let warmFbo = null;      // (features also: night, floor (its GLSL), twoLayer, post: see the night model and the film post)
-    E.warm = function (f) {
+    // E.warm(features, { async: true }): the same builds, but nothing waits for the driver. The first call starts
+    // every compile and link; each call after looks at which have finished (KHR_parallel_shader_compile: without it,
+    // one program is finished a call), draws those once into the 1 x 1 target, and returns true when all are ready.
+    // Call it once a frame (a loading screen, a mission's first seconds) until it returns true.
+    E.warm = function (f, wo) {
       f = f || {};
+      const async = !!(wo && wo.async);
+      startOnly = async;
       if (!warmFbo) { warmFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, warmFbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE), 0); gl.bindTexture(gl.TEXTURE_2D, null); }      // (unbound, or the programs would sample their own target)
       const night = !!f.night && floatOK, film = (night || !!f.post) && floatOK, hdr = (!!f.hdr || film) && floatOK, progs = [];
       [false, !!f.cones].forEach(function (c, i) { if (i && !c) return; [false, !!f.rings].forEach(function (r, j) { if (j && !r) return;
@@ -1354,10 +1372,16 @@
       if (film) progs.push(variant('knee', VS_FULL, FS_KNEE, []), variant('down', VS_FULL, FS_DOWN, []), variant('film', VS_FULL, FS_FILM, []));
       if (f.rows || f.self) progs.push(gProgram('f', !!f.rows, !!f.self), gProgram('v', !!f.rows, !!f.self), gProgram('i', !!f.rows, !!f.self));
       if (hdr && !film) progs.push(variant('bh', VS_FULL, FS_BRIGHT, ['HDR_ON']), variant('ph', VS_FULL, FS_POST, ['HDR_ON']));
+      startOnly = false;
       gl.bindFramebuffer(gl.FRAMEBUFFER, warmFbo); gl.viewport(0, 0, 1, 1); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.bindVertexArray(vaoFull);
-      progs.forEach(function (p) { gl.useProgram(p.p); if (p.u.u_occ) gl.uniform1i(p.u.u_occ, 10); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); });      // (a 3D sampler may not share unit 0 with the 2D ones)
+      let budget = parallel ? Infinity : 1, all = true;      // (without the extension, finishing waits: one a call)
+      progs.forEach(function (p) {
+        if (p.warmed) return;
+        if (async && p.pending) { if (done(p)) finish(p); else if (!parallel && budget > 0) { budget--; finish(p); } else { all = false; return; } }
+        finish(p); gl.useProgram(p.p); if (p.u.u_occ) gl.uniform1i(p.u.u_occ, 10); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); p.warmed = true;      // (a 3D sampler may not share unit 0 with the 2D ones)
+      });
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return progs.length;
+      return async ? all : progs.length;
     };
     // the palette: 256 colours (rgb, and a glow in alpha) per row, `rows` rows (1 if not given; at most 64)
     let palRows = 1;
