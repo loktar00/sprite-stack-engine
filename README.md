@@ -753,6 +753,14 @@ and towards the top and bottom of the frame, every internal pixel still square),
 grade, a vignette and grain. It runs on the half-float picture; with the day model the light pass then writes
 the view distance in alpha too. The night model always uses it.
 
+**One program per floor.** Each combination of cones, rings and decals is its own build of the night pass, and a
+game's floor code goes into every one, so a long floor is compiled up to eight times. `light.oneProgram: true` makes
+one build with all three compiled in, switched off by their counts on frames that have none (the loops end on their
+first test, the decal read is skipped), so a floor is compiled once; warm it with `E.warm({ night: true, floor,
+oneProgram: true })`. The picture is the same, pixel for pixel, with any mix of them on or off. On the desktop of
+these tables (busy, so take it loosely) a night frame with none of them on was within 1 % of the separate builds;
+with cones on and rings and decals switched off, 1 to 8 %.
+
 **Two layers in the height map.** `E.setHeightMap(bytes, w, h, box, step, 2)`: two bytes a cell, the top of the
 tallest thing and the bottom of its highest solid run, so a crown floats on its trunk and the sun or the moon
 gets in under it (both models).

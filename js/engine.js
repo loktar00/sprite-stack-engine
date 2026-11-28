@@ -755,7 +755,7 @@
   #define DECAL_ON 0
   uniform sampler2D u_g0, u_g1, u_pal, u_hm, u_cone;
   #if DECAL_ON
-  uniform sampler2D u_dec;
+  uniform sampler2D u_dec; uniform float u_decOn;      // u_decOn: 0 when this frame has no decals (the one-program build)
   #endif
   uniform vec2 u_self;
   uniform float u_classic;    // light.walk 'classic': the moon's walk as it was before the filtered map, the jitter and the near cap
@@ -937,7 +937,7 @@
     }
     n = n / max(length(n), 1e-4);
   #if DECAL_ON
-    { vec4 dc = texelFetch(u_dec, px, 0); alb = alb * (1.0 - dc.a) + dc.rgb; glow *= 1.0 - dc.a; wet *= 1.0 - dc.a; }
+    if (u_decOn > 0.5) { vec4 dc = texelFetch(u_dec, px, 0); alb = alb * (1.0 - dc.a) + dc.rgb; glow *= 1.0 - dc.a; wet *= 1.0 - dc.a; }
   #endif
 
     // the moon's shadow: walk towards it over the height map, steps from 0.12 m growing to 1 m, a wide penumbra.
@@ -1372,7 +1372,8 @@
       startOnly = async;
       if (!warmFbo) { warmFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, warmFbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE), 0); gl.bindTexture(gl.TEXTURE_2D, null); }      // (unbound, or the programs would sample their own target)
       const night = !!f.night && floatOK, film = (night || !!f.post) && floatOK, hdr = (!!f.hdr || film) && floatOK, progs = [];
-      [false, !!f.cones].forEach(function (c, i) { if (i && !c) return; [false, !!f.rings].forEach(function (r, j) { if (j && !r) return;
+      if (night && f.oneProgram) progs.push(nightProgram(true, !!f.rows, !!f.groundMap, !!f.lightMap, true, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, true));      // (light.oneProgram: the one build)
+      else [false, !!f.cones].forEach(function (c, i) { if (i && !c) return; [false, !!f.rings].forEach(function (r, j) { if (j && !r) return;
         progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals)); }); });
       if (f.decals) progs.push(pDecal);
       if (film) progs.push(variant('knee', VS_FULL, FS_KNEE, []), variant('down', VS_FULL, FS_DOWN, []), variant('film', VS_FULL, FS_FILM, []));
@@ -1551,6 +1552,7 @@
     // Uint8Array or null (the palette row: a hit flash, a unit powered down). Each
     // unit goes through the same culling and instance writing as an item (one scratch item, reused).
     const moved = { dx: 0.5, dy: 0.5, dz: 0.5, rot: 0.5, scale: 1.5 };      // (fractions from the start: see SHAPES)
+    const blankTex = texture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));      // (bound to a sampler a switched-off part does not read)
     const lift = new Float32Array(RINGS * 7), NOHORDE = [], NOQ = {}, unit = newItem();
     function build(list, M, opt) {
       const ppuOrtho = ih / (2 * opt.cam.dist * M.th), vp = M.vp, voxel = !!opt.voxel, U = opt.unit || 1, zq = ZQ;      // zq: height buckets per world unit (2048 of them: 128 units)
@@ -1789,8 +1791,12 @@
       const HD = (opt.hdr || night || opt.post) && floatOK ? hdrTargets() : null; let litT = HD ? HD.lit : lit; const litF = HD ? HD.fbo : fboLit, bl = HD ? HD.bloom : bloom, blF = HD ? HD.fboBloom : fboBloom;
       const OC = opt.occ && occTex ? opt.occ : null;
       const DC = drawDecals(M, opt);
-      const pl = night ? nightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!nr, hmTwo, env.floor || null, !!SF, !!OC, DC) : lightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!HD, !!nr, hmTwo, film, !!SF, !!OC, DC), u = pl.u, sun = env.sun;
-      if (DC) { gl.useProgram(pl.p); gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, decTex); gl.uniform1i(u.u_dec, 11); gl.activeTexture(gl.TEXTURE0); }
+      // light.oneProgram (night): one build with the cones, rings and decals compiled in, switched on and off by their
+      // counts each frame, so a game with its own floor (whose code is most of the build) makes one program per floor,
+      // not eight. A switched-off part costs a branch, not its work (measured in the README).
+      const one = night && !!env.oneProgram;
+      const pl = night ? nightProgram(one || !!ns, rowsOn, !!gmTex, !!lmTex, one || !!nr, hmTwo, env.floor || null, !!SF, !!OC, one || DC) : lightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!HD, !!nr, hmTwo, film, !!SF, !!OC, DC), u = pl.u, sun = env.sun;
+      if (DC || (one && u.u_dec)) { gl.useProgram(pl.p); gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, DC ? decTex : blankTex); gl.uniform1i(u.u_dec, 11); gl.uniform1f(u.u_decOn, DC ? 1 : 0); gl.activeTexture(gl.TEXTURE0); }
       if (OC) {
         gl.useProgram(pl.p); const st = OC.step || occCell * 0.75;
         gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_3D, occTex); gl.uniform1i(u.u_occ, 10);
@@ -1801,6 +1807,7 @@
       [[g0, 'u_g0'], [g1, 'u_g1'], [palTex, 'u_pal'], [hmTex, 'u_hm']].forEach(function (t, i) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t[0]); gl.uniform1i(u[t[1]], i); });
       if (rowsOn || SF) { gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, g2); gl.uniform1i(u.u_g2, 7); }
       if (SF) gl.uniform2f(u.u_self, SF.occlusion !== undefined ? SF.occlusion : 1, SF.shadow !== undefined ? SF.shadow : 1);
+      if (one && u.u_nr) gl.uniform1i(u.u_nr, nr);      // (the one-program build: zero rings this frame)
       if (nr) {
         // rings: [x, y, z, radius, width, r, g, b, glow, lift]
         const rp = new Float32Array(RINGS * 4), rc = new Float32Array(RINGS * 4), rg = new Float32Array(RINGS);
@@ -1853,7 +1860,7 @@
       if (ns) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 3, LIGHTS, 4, gl.RGBA, gl.FLOAT, ltData.subarray(LIGHTS * 12));
       gl.uniform1i(u.u_lt, 5); gl.uniform1i(u.u_nl, nl); gl.uniform1f(u.u_lampCap, opt.lampCap || 0);
       gl.uniform4fv(u.u_lamp, lampU); gl.uniform4fv(u.u_lampCol, lampC); gl.uniform1fv(u.u_lampHalo, lampH);
-      if (ns) { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, coneTex); gl.uniform1i(u.u_cone, 6); gl.uniform1i(u.u_ns, ns); }
+      if (ns || (one && u.u_cone)) { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, coneTex); gl.uniform1i(u.u_cone, 6); gl.uniform1i(u.u_ns, ns); }
       if (!night) { gl.uniform4fv(u.u_blob, blobs); gl.uniform1fv(u.u_blobLow, low); gl.uniform1i(u.u_nblob, Math.min(BLOBS, B.length)); }
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.activeTexture(gl.TEXTURE0);
