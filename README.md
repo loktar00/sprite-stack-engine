@@ -850,7 +850,9 @@ fade them by their height over `ground`.
 **Streaks.** `mirror.streak: true` or `{ strength (0.5), width (2 art pixels), length (0.6) }`: under every point
 light and cone, a soft streak on wet pixels along the line on the ground from under the light towards the eye (so it
 stands upright on screen), from where the light's reflection lands, falling off across over `width` and along over
-`length` times the light's reach (a quarter of that on the far side), in the light's colour times the wetness. Its own
+`length` times the light's reach (a quarter of that on the far side), in the light's colour times the wetness. A light's
+own share is the tenth number of its lamp entry (`[x, y, z, reach, r, g, b, occlude, halo, streak]`, 1 if not given) or
+the thirteenth of its cone's: 0 keeps it out of the streaks (glowing creatures in a crowd), 0.5 halves it. Its own
 build (`E.warm({ mirror: true, streak: true })`). It costs only wet pixels a few operations per light: with the
 stream in view and the convoy's lights, within the noise. `&streak=0.6` with `?mirror` in the demo.
 

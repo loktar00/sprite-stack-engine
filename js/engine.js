@@ -386,6 +386,7 @@
   // shorter on the far side).
   #if STREAK_ON
   uniform vec4 u_streak;      // strength, half width, length (a share of the light's reach), the floor's height
+  uniform float u_lampSo[8];  // how much of each of the first eight lights is kept out (the rest: the table, row 2, y)
   vec3 streakOne(vec3 L, vec3 C, float reach, vec3 p) {
     // along the line on the ground from under the light towards the eye (the plane of eye, light and its image: a
     // streak that stands upright on screen in either camera)
@@ -399,16 +400,16 @@
     vec3 s = vec3(0.0);
     for (int i = 0; i < ${LIGHTS}; i++) {
       if (i >= u_nl) break;
-      vec4 L, C;
-      if (i < 8) { int j = min(i, 7); L = u_lamp[j]; C = u_lampCol[j]; }
-      else { L = texelFetch(u_lt, ivec2(i, 0), 0); C = texelFetch(u_lt, ivec2(i, 1), 0); }
-      if (L.w > 0.0) s += streakOne(L.xyz, C.rgb, L.w, p);
+      vec4 L, C; float so;
+      if (i < 8) { int j = min(i, 7); L = u_lamp[j]; C = u_lampCol[j]; so = u_lampSo[j]; }
+      else { L = texelFetch(u_lt, ivec2(i, 0), 0); C = texelFetch(u_lt, ivec2(i, 1), 0); so = texelFetch(u_lt, ivec2(i, 2), 0).y; }
+      if (L.w > 0.0 && so < 1.0) s += streakOne(L.xyz, C.rgb, L.w, p) * (1.0 - so);
     }
   #if CONES_ON
     for (int k = 0; k < ${CONES}; k++) {
       if (k >= u_ns) break;
-      vec4 S = texelFetch(u_lt, ivec2(k, 3), 0), K = texelFetch(u_lt, ivec2(k, 5), 0);
-      s += streakOne(S.xyz, K.rgb, S.w * 0.5, p);
+      vec4 S = texelFetch(u_lt, ivec2(k, 3), 0), K = texelFetch(u_lt, ivec2(k, 5), 0); float so = texelFetch(u_lt, ivec2(k, 6), 0).w;
+      if (so < 1.0) s += streakOne(S.xyz, K.rgb, S.w * 0.5, p) * (1.0 - so);
     }
   #endif
     return s;
@@ -1692,7 +1693,7 @@
         // how wide the cone is seen from above, round its light: its shadow table must span that (all round, for a cone that points down)
         const yaw = Math.atan2(dy, dx), tilt = Math.asin(Math.max(-1, Math.min(1, -dz))), hw = tilt + half > 1.25 ? Math.PI : Math.min(Math.PI, half / Math.max(0.25, Math.cos(tilt + half * 0.5)) + 0.15);
         ltData.set([c[0], c[1], c[2], Math.max(0.1, c[3])], 3 * L4 + j); ltData.set([dx, dy, dz, Math.cos(half)], 4 * L4 + j);
-        ltData.set([c[8], c[9], c[10], c[11] || 0], 5 * L4 + j); ltData.set([yaw, hw, blockers || table ? 1 : 0, 0], 6 * L4 + j);
+        ltData.set([c[8], c[9], c[10], c[11] || 0], 5 * L4 + j); ltData.set([yaw, hw, blockers || table ? 1 : 0, c[12] !== undefined ? 1 - Math.max(0, Math.min(1, c[12])) : 0], 6 * L4 + j);      // ([12]: its share in mirror.streak)
         if (!blockers) continue;
         // the shadow table: per angle round the light, how far to the nearest blocker [x, y, radius, height] and how tall it is
         binD.fill(c[3]); binH.fill(0);
@@ -1712,16 +1713,18 @@
     // A point light: [x, y, z, reach, r, g, b, occlude (1: shadowed by the height map), halo (its glow in the air)].
     // Returns how many went into the table.
     // The first eight go in uniforms (lampU, lampC, lampH), the rest in the table.
-    const lampU = new Float32Array(32), lampC = new Float32Array(32), lampH = new Float32Array(8);
+    const lampU = new Float32Array(32), lampC = new Float32Array(32), lampH = new Float32Array(8), lampSo = new Float32Array(8);      // (lampSo: how much of each is kept out of the wet streaks, 1 - its streak)
     function putLights(L, haloDefault) {
       const nl = Math.min(LIGHTS, L.length), L4 = LIGHTS * 4;
-      lampU.fill(0); lampC.fill(0); lampH.fill(0);
+      lampU.fill(0); lampC.fill(0); lampH.fill(0); lampSo.fill(0);
       for (let i = 0; i < nl; i++) {
         const l = L[i], j = i * 4, U = i < 8 ? lampU : ltData, A = i < 8 ? 0 : L4, a = i < 8 ? lampC : ltData;
         U[j] = l[0]; U[j + 1] = l[1]; U[j + 2] = l[2]; U[j + 3] = Math.max(0.1, l[3]);
         a[A + j] = l[4]; a[A + j + 1] = l[5]; a[A + j + 2] = l[6]; a[A + j + 3] = l[7] || 0;
         const hk = l[8] !== undefined ? l[8] : haloDefault;
         if (i < 8) lampH[i] = hk; else ltData[2 * L4 + j] = hk;
+        const so = l[9] !== undefined ? 1 - Math.max(0, Math.min(1, l[9])) : 0;      // [9]: its share in mirror.streak (1; 0 keeps it out)
+        if (i < 8) lampSo[i] = so; else ltData[2 * L4 + j + 1] = so;
       }
       return nl;
     }
@@ -1912,8 +1915,8 @@
     //        internal pixel), shadows, ao, bloom, water (palette index), time (seconds),
     //        light { sun, sunCol, skyCol, bounceCol, hazeCol, hazeK, glow, exposure, outer, cloud,
     //        ambientSat, keySat, keepColour (both models: see AMBIENT SATURATION) },
-    //        lamps [[x, y, z, reach, r, g, b, occlude, halo]] (up to 256), lampCap (roll off the lights' sum: 0 off),
-    //        cones [[x, y, z, range, dx, dy, dz, half angle, r, g, b, beam]] (up to 16), coneBlockers [[x, y, radius, height]],
+    //        lamps [[x, y, z, reach, r, g, b, occlude, halo, streak]] (up to 256), lampCap (roll off the lights' sum: 0 off),
+    //        cones [[x, y, z, range, dx, dy, dz, half angle, r, g, b, beam, streak]] (up to 16), coneBlockers [[x, y, radius, height]],
     //        coneTable (instead of coneBlockers: the shadow tables themselves, ${BINS} x 16 RGBA bytes: per bin the
     //        distance to the first blocker over the cone's range in 16 bits, its height over ${HMAX} in 8),
     //        falloff ('window' for the steep windowed lamp falloff), contacts [[x, y, radius, strength]] (night),
@@ -2060,7 +2063,7 @@
       if (nl > 8) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LIGHTS, 3, gl.RGBA, gl.FLOAT, ltData.subarray(0, LIGHTS * 12));
       if (ns) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 3, LIGHTS, 4, gl.RGBA, gl.FLOAT, ltData.subarray(LIGHTS * 12));
       gl.uniform1i(u.u_lt, 5); gl.uniform1i(u.u_nl, nl); gl.uniform1f(u.u_lampCap, opt.lampCap || 0);
-      gl.uniform4fv(u.u_lamp, lampU); gl.uniform4fv(u.u_lampCol, lampC); gl.uniform1fv(u.u_lampHalo, lampH);
+      gl.uniform4fv(u.u_lamp, lampU); gl.uniform4fv(u.u_lampCol, lampC); gl.uniform1fv(u.u_lampHalo, lampH); if (STK) gl.uniform1fv(u.u_lampSo, lampSo);
       if (ns || (one && u.u_cone)) { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, coneTex); gl.uniform1i(u.u_cone, 6); gl.uniform1i(u.u_ns, ns); }
       if (!night) { gl.uniform4fv(u.u_blob, blobs); gl.uniform1fv(u.u_blobLow, low); gl.uniform1i(u.u_nblob, Math.min(BLOBS, B.length)); }
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
