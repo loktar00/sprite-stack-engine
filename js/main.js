@@ -42,6 +42,11 @@
   // ?aor=1.5 ?occq=16 ?beamq=32 ?fxres=2, or ?ultra=1 for all of them at once
   const QUALITY = Q.has('ultra') ? { ss: 2, shadow: 2, shadowReach: 1.5, shadowSoft: 1.3, aoDirs: 16, aoRadius: 1.4, occSteps: 16, beamSteps: 32, fxRes: 2 }
     : { ss: num('ss', 1), shadow: num('shadowq', 1), shadowReach: num('reach', 1), shadowSoft: num('soft', 1), aoDirs: num('aodirs', 0), aoRadius: num('aor', 1), occSteps: num('occq', 8), beamSteps: num('beamq', 12), fxRes: num('fxres', 4) };
+  // ?sat=0: the village's own light washed to grey (light.ambientSat) while the lamps, cones and light map keep their
+  // colour; ?keysat=1 keeps the sun (or the moon) in colour; ?keep=roof,12 palette entries (names or indices) that keep
+  // theirs (light.keepColour)
+  const SATQ = Q.has('sat') || Q.has('keysat') ? { ambientSat: num('sat', 1), keySat: num('keysat', num('sat', 1)),
+    keepColour: (Q.get('keep') || '').split(',').filter(Boolean).map(function (k) { return isNaN(k) ? pal.names[k] : Number(k); }) } : null;
   const NIGHT = Q.has('night'), mEl = 0.42, mAz = Math.atan2(-0.6, 0.8);
   const NIGHT_LIGHT = { model: 'night', moon: [Math.cos(mEl) * Math.cos(mAz), Math.cos(mEl) * Math.sin(mAz), Math.sin(mEl)], moonCol: [0.92, 1.12, 1.55], skyCol: [0.075, 0.115, 0.19],
     earthCol: [0.035, 0.032, 0.03], fogCol: [0.032, 0.052, 0.088], fog: [0.0025, 0.03, 0.08], emissive: 3.5, fogNear: 120, rim: 0.9, rimWarm: 0.05, floorCol: [0.07, 0.065, 0.05], oneProgram: Q.has('oneprog') };      // ?oneprog=1: light.oneProgram
@@ -109,7 +114,7 @@
   }
   // the optional builds of the shaders this page will use, made now rather than on the first frame that needs each
   // (?nowarm=1 leaves them to be made when first needed, to measure the hitch that saves)
-  if (!Q.has('nowarm')) E.warm({ oneProgram: Q.has('oneprog'), decals: NDEC > 0, occ: !!OCC, self: SELF, night: NIGHT, cones: num('cones', 0) > 0, rings: num('rings', 0) > 0, rows: Q.has('rows'), groundMap: Q.has('groundmap'), lightMap: Q.has('lightmap'), hdr: Q.has('hdr') });
+  if (!Q.has('nowarm')) E.warm({ sat: !!SATQ && (SATQ.ambientSat < 1 || SATQ.keySat < 1), oneProgram: Q.has('oneprog'), decals: NDEC > 0, occ: !!OCC, self: SELF, night: NIGHT, cones: num('cones', 0) > 0, rings: num('rings', 0) > 0, rows: Q.has('rows'), groundMap: Q.has('groundmap'), lightMap: Q.has('lightmap'), hdr: Q.has('hdr') });
   // Stacks that stand in many places and never change (trees, tufts, graves, poles) can be drawn as impostors.
   const often = {}; LAYOUT.forEach(function (l) { often[l.n] = (often[l.n] || 0) + 1; });
   const IMPOSTORS = SETS.map(function (S) { return DEFS.filter(function (d) { return often[d.name] >= 5 && !d.ground && !d.wheat; }).map(function (d) { return S.stacks[d.name]; }); });
@@ -481,6 +486,7 @@
       RO.light = NIGHT_LIGHT; RO.lampCap = 0.55; RO.post = { bloom: 0.4, vignette: 0.42, grain: 0.012, exposure: 1.8, grade: [0.26, 0.012, 1.16, 1], knee: 1.6, dof: [cam.mode === 'persp' ? cam.dist : 600, cam.mode === 'persp' ? cam.dist * 0.6 : 400, 0.5, 0.35] };
       RO.contacts = walkers.slice(0, 8).map(function (k) { const P = Rig.pose(k.rig); return [P.x * SCALE, P.y * SCALE, 4.5, 0.5]; });
     }
+    if (SATQ) RO.light = Object.assign({}, RO.light, SATQ);
     E.render(UNIT !== 1 ? inUnits(RO, UNIT) : RO);
     rowsSeen = E.stats.rows;                                   // how tall the tallest layer was on screen: next frame's decision
     badge.classList.toggle('on', voxel);

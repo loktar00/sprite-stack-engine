@@ -778,6 +778,41 @@ the crowns, for 2 to 7 % more frame time in a dense forest. `light.walk: 'classi
 blockers. `Engine.create(canvas, { warm })` warms the builds a game will use at once (by default the plain and
 the cone light passes); `E.warm` takes `night`, `floor`, `twoLayer` and `post` too. `?night=1` in the demo.
 
+### A grey world, coloured by its lights
+
+![The convoy at dusk as it was (left), and with ambientSat 0 (right): the lamps, the headlamps and the light map put in the only colour](media/ambient-sat.png)
+
+`light.ambientSat` (0 to 1, 1 if not given) washes the scene's own light towards grey, while the lights placed in it
+keep their colour: a world drawn in greys where every colour on screen comes from a lamp, a cone, the light map, a
+ring or something that glows. It works in both light models.
+
+The light pass already adds a pixel's light in two parts: the key and the fill first (`colour * light`), then
+everything placed (`colour * lamps`). Below 1, the first part is mixed towards its own luminance (Rec. 709 weights:
+the pass works in linear light) before the second is added.
+
+| What | Follows |
+| --- | --- |
+| The fill: sky, earth and bounce, and the sky seen in water | `ambientSat` |
+| The key (the sun or the moon), its rim, and its glint on water | `keySat` (`ambientSat` if not given) |
+| The haze, the night fog (with the moon's light in it) and the sky | `ambientSat`, so a tinted haze does not put the colour back |
+| Lamps, cones, the light map, rings, the warm lights' share of the night rim, halos, beams, palette glow | keep their colour |
+
+`keySat` splits the two: `ambientSat: 0, keySat: 1` keeps the sun in colour and turns the shade grey.
+`light.keepColour: [palette indices]` names materials that keep their colour in the fill and the key as well (a
+team's paint, warning stripes); it applies to the models, not to the floor or the ground map. The grade that comes
+after (the day model's tone curve, or the film post) still warms highlights and cools shadows a little, so the
+greys are not perfectly neutral; the film post's `grade[3]` (shadow blue) at 0 leaves only the warm highlights.
+
+It is its own build of the light pass, used while `ambientSat` or `keySat` is below 1; `E.warm({ sat: true, ... })`
+makes it at start-up. Without it the shader is the one it was, and the picture is the same, pixel for pixel (checked
+by day and at dusk, with cones, rings, palette rows, the ground map, the light map, HDR, self-shading and the
+occupancy march, at night with and without the one-program build, and with `ambientSat: 1` given). Below 1 it is a
+few multiply-adds a pixel: on an RTX 5090 (shared with another job, so loosely) the street and the overview at
+1920 x 1080, by day, with the convoy at dusk and at night, were between 6 % faster and 3 % slower than the same
+frames at 1, which is the noise of the measurement. In the demo: `?sat=0` (with
+`&view=street&tod=1&horde=9&lights=18&cones=9&lightmap=1` for the convoy at dusk, as above), `?keysat=1`,
+`?keep=tile1,tile2,tile3,tile4,ridge`.
+
 ### Quality above the default
 
 `opt.quality` (all optional) turns the picture up past the engine's usual look, for desktop GPUs; a game maps

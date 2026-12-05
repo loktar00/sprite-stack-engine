@@ -329,6 +329,29 @@
     return exp(-od * u_occQ.z);
   }
   #endif`;
+  // AMBIENT SATURATION (light.ambientSat, light.keySat, light.keepColour), in both light models: the scene's own light
+  // (the fill, the key with its rim and its glint, the haze, the sky) washed towards grey, while what is placed in it
+  // (lamps, cones, the light map, rings, glow) keeps its colour. A colour is mixed towards its own luminance (Rec. 709
+  // weights: the light pass works in linear light). Its own build (SAT_ON), so without it the shader is as it was.
+  // u_sat: ambient, key. u_keep: a bit per palette index whose pixels keep their colour in the fill and the key (highp:
+  // a 32-bit mask). SAT_AIR(c) for the air (the haze, the sky), SAT_FILL(c) and SAT_KEY(c) for this pixel's light:
+  // without the build each is (c), the expression as it was.
+  const SAT = `
+  #if SAT_ON
+  uniform vec2 u_sat; uniform highp uvec4 u_keep[2];
+  vec3 desat(vec3 c, float s) { return mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, s); }
+  vec2 satOf(float index) {
+    highp uint i = uint(index * 255.0 + 0.5), w = i >> 5u;
+    return ((u_keep[int(w >> 2u)][int(w & 3u)] >> (i & 31u)) & 1u) == 1u ? vec2(1.0) : u_sat;
+  }
+  #define SAT_AIR(c) desat(c, u_sat.x)
+  #define SAT_FILL(c) desat(c, sat.x)
+  #define SAT_KEY(c) desat(c, sat.y)
+  #else
+  #define SAT_AIR(c) (c)
+  #define SAT_FILL(c) (c)
+  #define SAT_KEY(c) (c)
+  #endif`;
   // DECALS (E.decal): soft marks on the ground (a pool of oil, a scorch, a stain) with a smooth alpha edge, from an
   // atlas the game gives (E.setDecalAtlas). Each is a quad lying flat at its height, drawn after the slice pass into
   // a screen-sized colour target (premultiplied, blended in order); a pixel takes it only where the slice pass left
@@ -375,6 +398,7 @@
   #define SELF_ON 0
   #define OCC_ON 0
   #define DECAL_ON 0
+  #define SAT_ON 0
   uniform sampler2D u_g0, u_g1, u_pal, u_hm, u_cone;
   #if DECAL_ON
   uniform sampler2D u_dec;    // the decals over this pixel (premultiplied colour, alpha)
@@ -413,6 +437,7 @@
   uniform int u_nl, u_ns;     // how many point lights there are (all of them) and how many cones
   uniform float u_lampCap;    // 0: lights add up freely; above 0 their sum is rolled off per pixel (many lights, no white-out)
   uniform vec4 u_blob[${BLOBS}]; uniform float u_blobLow[${BLOBS}]; uniform int u_nblob;
+  ${SAT}
   in vec2 v_uv; out vec4 o;
 
   float land(vec2 p) { return textureLod(u_hm, (p - u_hmBox.xy) / u_hmBox.zw, 0.0).r * u_hmK.x; }      // smoothed between cells
@@ -515,7 +540,7 @@
     // the world position: where this pixel's view ray meets the plane at the stored height
     vec2 ndc = v_uv * 2.0 - 1.0; vec4 a = u_inv * vec4(ndc, -1.0, 1.0), b = u_inv * vec4(ndc, 1.0, 1.0); a /= a.w; b /= b.w;
     float fall = b.z - a.z; bool level = fall > -0.0001;    // a ray that does not come down (voxel mode lets the camera look along the ground)
-    if (outer && (level || (h - a.z) / fall > 1.0)) { o = vec4(finish(mix(u_hazeCol, u_hazeCol * 0.86 + u_skyCol * 0.3, clamp(normalize(b.xyz - a.xyz).z * 4.0, 0.0, 1.0))), 0.0); return; }      // sky
+    if (outer && (level || (h - a.z) / fall > 1.0)) { o = vec4(finish(SAT_AIR(mix(u_hazeCol, u_hazeCol * 0.86 + u_skyCol * 0.3, clamp(normalize(b.xyz - a.xyz).z * 4.0, 0.0, 1.0)))), 0.0); return; }      // sky
     vec3 p = mix(a.xyz, b.xyz, (h - a.z) / (abs(fall) < 0.0001 ? -0.0001 : fall));
     // A ray that runs nearly level meets a height at no definite place. Voxel mode stores the distance in front of
     // the camera for that case (perspective only: the parallel camera's rays all slope alike).
@@ -526,7 +551,7 @@
     // The edge of the map dissolves into haze: no hard border, and things driving off it fade out.
     vec2 over = max(u_hmBox.xy - p.xy, p.xy - (u_hmBox.xy + u_hmBox.zw));
     float fade = smoothstep(-24.0 * U, 92.0 * U, length(max(over, 0.0)) + min(max(over.x, over.y), 0.0) + (vnoise(p.xy / U * 0.012) - 0.5) * (30.0 * U));
-    if (fade > 0.995) { o = vec4(finish(u_hazeCol), 0.0); return; }
+    if (fade > 0.995) { o = vec4(finish(SAT_AIR(u_hazeCol)), 0.0); return; }
 
 #if ROWS_ON
     vec4 pal = texelFetch(u_pal, ivec2(int(g0.r * 255.0 + 0.5), int(texelFetch(u_g2, px, 0).r * 255.0 + 0.5)), 0);
@@ -628,9 +653,14 @@
       light += u_sunCol * smoothstep(3.0 * U, 9.0 * U, drop) * 0.3 * (0.25 + 0.75 * sh);
     }
     vec3 col = alb * light;
+#if SAT_ON
+    // ambient saturation (see SAT): the fill's share of the colour towards grey by ambientSat, the key's (the sun and
+    // its rim) by keySat; of what is added after this, only the sky in the water, the sun's glint and the haze follow
+    vec2 sat = satOf(g0.r); vec3 cf = alb * (fill * ao); col = desat(cf, sat.x) + desat(col - cf, sat.y);
+#endif
     if (wet) {                                              // water also mirrors the sky and glints
       vec3 v = normalize(u_eye - p), hv = normalize(u_sun + v);
-      col = col * 0.75 + u_skyCol * 0.3 + u_sunCol * pow(max(dot(n, hv), 0.0), 120.0) * sh;
+      col = col * 0.75 + SAT_FILL(u_skyCol * 0.3) + SAT_KEY(u_sunCol * pow(max(dot(n, hv), 0.0), 120.0) * sh);
     }
     // POINT LIGHTS: they fall off to nothing at their reach. The first eight are uniforms (no texture read for the
     // common case); the rest are read from the table: rows 0 position and reach, 1 colour and
@@ -700,14 +730,14 @@
 
     // Haze: things further into the picture take on the colour of the air.
     float hz = clamp((dot(p - u_eye, u_fwd) - u_view.z) / u_view.w, 0.0, 1.0);
-    col = mix(col, u_hazeCol, hz * hz * u_tone.y * (1.0 - e));
+    col = mix(col, SAT_AIR(u_hazeCol), hz * hz * u_tone.y * (1.0 - e));
     // Height haze (off unless asked for): dense at the ground, thinning upward, integrated exactly along the view ray
     if (u_hh.x > 0.0) {
       float dz = u_eye.z - p.z, k = max(u_hh.y, 1e-4), ze = max(u_eye.z, 0.0), zp = max(p.z, 0.0);
       float od = abs(dz) > 0.01 ? u_hh.x * dist * (exp(-zp * k) - exp(-ze * k)) / (dz * k) : u_hh.x * dist * exp(-zp * k);
-      col = mix(col, u_hazeCol, (1.0 - exp(-max(od, 0.0))) * (1.0 - e * 0.6));
+      col = mix(col, SAT_AIR(u_hazeCol), (1.0 - exp(-max(od, 0.0))) * (1.0 - e * 0.6));
     }
-    col = mix(col, u_hazeCol, fade);
+    col = mix(col, SAT_AIR(u_hazeCol), fade);
     // the lights' halos and the beams are in the air in front of the surface: after the haze, each rolled off so a
     // beam seen down its length cannot white the frame out
     halo = halo / (1.0 + max(halo.r, max(halo.g, halo.b)) * 0.8); beam = beam / (1.0 + max(beam.r, max(beam.g, beam.b)) * 1.2);
@@ -753,6 +783,7 @@
   #define SELF_ON 0
   #define OCC_ON 0
   #define DECAL_ON 0
+  #define SAT_ON 0
   uniform sampler2D u_g0, u_g1, u_pal, u_hm, u_cone;
   #if DECAL_ON
   uniform sampler2D u_dec; uniform float u_decOn;      // u_decOn: 0 when this frame has no decals (the one-program build)
@@ -785,6 +816,7 @@
   uniform vec4 u_qual;        // opt.quality: steps of a lamp's occlusion test, beam steps, the moon walk's step scale, occlusion radius scale
   uniform vec4 u_qual2;       // the moon walk's growth per step, occlusion directions, penumbra scale
   uniform float u_time, u_ground;
+  ${SAT}
   in vec2 v_uv; out vec4 o;
 
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -904,7 +936,7 @@
     if (ground && (fall > -0.0001 || (h - a.z) / fall > 1.0)) {      // the sky
       float up = clamp(ray.z * 3.0, 0.0, 1.0), m = max(dot(ray, u_moon), 0.0);
       vec3 sky = mix(u_fogCol * 1.15, u_skyCol * 0.5, up) + u_moonCol * (pow(max(m, 1e-4), 64.0) * 0.5 + pow(max(m, 1e-4), 6.0) * 0.08);
-      o = vec4(sky, 999.0); return;
+      o = vec4(SAT_AIR(sky), 999.0); return;
     }
     vec3 p = mix(a.xyz, b.xyz, (h - a.z) / (abs(fall) < 0.0001 ? -0.0001 : fall));
     vec4 g1 = texelFetch(u_g1, px, 0);
@@ -987,7 +1019,11 @@
     vec3 light = mix(u_earthCol, u_skyCol, n.z * 0.5 + 0.5) * ao;
     light += u_moonCol * max(dot(n, u_moon), 0.0) * sh;
     vec3 col = alb * light;
-    if (wet > 0.5) { vec3 v = -ray, hv = (u_moon + v) / max(length(u_moon + v), 1e-4); col = col * 0.5 + u_skyCol * 0.2 + u_moonCol * pow(max(dot(n, hv), 0.0001), 90.0) * sh * 0.55; }
+#if SAT_ON
+    // ambient saturation (see SAT): the fill's share towards grey by ambientSat, the moon's by keySat
+    vec2 sat = satOf(g0.r); vec3 cf = alb * (mix(u_earthCol, u_skyCol, n.z * 0.5 + 0.5) * ao); col = desat(cf, sat.x) + desat(col - cf, sat.y);
+#endif
+    if (wet > 0.5) { vec3 v = -ray, hv = (u_moon + v) / max(length(u_moon + v), 1e-4); col = col * 0.5 + SAT_FILL(u_skyCol * 0.2) + SAT_KEY(u_moonCol * pow(max(dot(n, hv), 0.0001), 90.0) * sh * 0.55); }
 
     // POINT LIGHTS: the first eight from uniforms, the rest from the table
     vec3 irr = vec3(0.0), warm = vec3(0.0), spec = vec3(0.0), halo = vec3(0.0);
@@ -1048,7 +1084,12 @@
       float e2 = smoothstep(j0, j1, length(worldAt(px + ivec2(sx, 0)) - u_eye) - d0);
       float e3 = smoothstep(j0, j1, length(worldAt(px - ivec2(sx, 0)) - u_eye) - d0) * 0.4;
       float rim = max(max(e1, e2), e3) * exp(-d0 / (38.0 * KM));
+#if SAT_ON
+      float rk = rim * u_look.y; vec3 ra = 0.12 + alb * 1.4;      // (the moon's share follows keySat, the lights' keeps its colour)
+      col += desat(rk * u_moonCol * (0.25 + 0.75 * sh) * ra, sat.y) + rk * warm * u_look.w * ra;
+#else
       col += rim * u_look.y * (u_moonCol * (0.25 + 0.75 * sh) + warm * u_look.w) * (0.12 + alb * 1.4);
+#endif
     }
     vec3 emit = alb * glow * u_q.w;
     col += emit;
@@ -1057,7 +1098,7 @@
     float od = abs(dz) > 0.01 ? u_fog.x * dist * (exp(-max(zp, 0.0) * kf) - exp(-max(ze, 0.0) * kf)) / (dz * max(kf, 1e-3)) : u_fog.x * dist * exp(-max(zp, 0.0) * kf);
     od *= clamp((dist - u_look.x) / max(dist, 1e-3), 0.0, 1.0);
     float fa = 1.0 - exp(-max(od, 0.0));
-    vec3 fogC = u_fogCol + u_moonCol * u_fog.z * pow(max(dot(ray, u_moon), 1e-4), 4.0);
+    vec3 fogC = SAT_AIR(u_fogCol + u_moonCol * u_fog.z * pow(max(dot(ray, u_moon), 1e-4), 4.0));      // (a tinted haze would put the colour back)
     beam = beam / (1.0 + max(beam.r, max(beam.g, beam.b)) * 1.2);
     halo = halo / (1.0 + max(halo.r, max(halo.g, halo.b)) * 0.8);
     col = mix(col, fogC, fa) + emit * fa * 0.6 + halo + beam;
@@ -1263,14 +1304,14 @@
       return variant('g' + kind + on.join(), kind === 'v' ? VS_VOXEL : kind === 'i' ? VS_IMP : VS_SLICE, kind === 'v' ? FS_GVOXEL : kind === 'i' ? FS_GIMP : FS_G, on);
     }
     // the light pass for a set of features
-    function lightProgram(cones, rows, ground, lightMap, hdr, rings, two, film, self, occ, dec) {
-      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], hdr ? ['HDR_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], film ? ['FILM_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : []);
+    function lightProgram(cones, rows, ground, lightMap, hdr, rings, two, film, self, occ, dec, sat) {
+      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], hdr ? ['HDR_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], film ? ['FILM_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : [], sat ? ['SAT_ON'] : []);
       return on.length ? variant('l' + on.join(), VS_FULL, FS_LIGHT, on) : pLight;
     }
     // the night model for a set of features, and a game's floor (GLSL source, or none)
     const floors = [];
-    function nightProgram(cones, rows, ground, lightMap, rings, two, floor, self, occ, dec) {
-      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], floor ? ['FLOOR_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : []);
+    function nightProgram(cones, rows, ground, lightMap, rings, two, floor, self, occ, dec, sat) {
+      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], floor ? ['FLOOR_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : [], sat ? ['SAT_ON'] : []);
       let fi = floor ? floors.indexOf(floor) : -1; if (floor && fi < 0) { floors.push(floor); fi = floors.length - 1; }
       return variant('n' + on.join() + '|' + fi, VS_FULL, floor ? FS_NIGHT.replace('FLOOR_SOURCE', floor) : FS_NIGHT, on);
     }
@@ -1353,6 +1394,7 @@
     let palTex = null, hmTex = null, hmBox = [0, 0, 1, 1], hmStep = 0.5, hmTwo = false, query = null, timing = false;
     let gmTex = null, gmBox = null, lmTex = null, lmBox = null, lmK = 1;
     const UNIT = floatOK ? 1 : 1 / 255;                      // without float targets the count stops at 255
+    const keepBits = new Uint32Array(8);                     // light.keepColour, a bit per palette index (u_keep)
 
     E.makeAtlas = function (data, size) { return texture(size, size, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, data); };
     // WARMING. The optional builds are made the first time a frame needs them, and making one (compiling and
@@ -1361,7 +1403,8 @@
     // groundMap, lightMap, hdr } (true for each the game will use). Cones and rings come and go from frame to
     // frame, so every combination of them is made; the rest are taken to stay on once they are set. Each program
     // is drawn once into a 1 x 1 target, so the driver does its own part now too. Returns how many were made.
-    let warmFbo = null;      // (features also: night, floor (its GLSL), twoLayer, post: see the night model and the film post)
+    let warmFbo = null;      // (features also: night, floor (its GLSL), twoLayer, post: see the night model and the film post;
+                             // sat: light.ambientSat or keySat below 1)
     // E.warm(features, { async: true }): the same builds, but nothing waits for the driver. The first call starts
     // every compile and link; each call after looks at which have finished (KHR_parallel_shader_compile: without it,
     // one program is finished a call), draws those once into the 1 x 1 target, and returns true when all are ready.
@@ -1372,9 +1415,9 @@
       startOnly = async;
       if (!warmFbo) { warmFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, warmFbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE), 0); gl.bindTexture(gl.TEXTURE_2D, null); }      // (unbound, or the programs would sample their own target)
       const night = !!f.night && floatOK, film = (night || !!f.post) && floatOK, hdr = (!!f.hdr || film) && floatOK, progs = [];
-      if (night && f.oneProgram) progs.push(nightProgram(true, !!f.rows, !!f.groundMap, !!f.lightMap, true, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, true));      // (light.oneProgram: the one build)
+      if (night && f.oneProgram) progs.push(nightProgram(true, !!f.rows, !!f.groundMap, !!f.lightMap, true, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, true, !!f.sat));      // (light.oneProgram: the one build)
       else [false, !!f.cones].forEach(function (c, i) { if (i && !c) return; [false, !!f.rings].forEach(function (r, j) { if (j && !r) return;
-        progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals)); }); });
+        progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals, !!f.sat) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals, !!f.sat)); }); });
       if (f.decals) progs.push(pDecal);
       if (film) progs.push(variant('knee', VS_FULL, FS_KNEE, []), variant('down', VS_FULL, FS_DOWN, []), variant('film', VS_FULL, FS_FILM, []));
       if (f.rows || f.self) progs.push(gProgram('f', !!f.rows, !!f.self), gProgram('v', !!f.rows, !!f.self), gProgram('i', !!f.rows, !!f.self));
@@ -1724,7 +1767,8 @@
     // opt: { cam, list, atlas, hsr, fill, guard, voxel (draw boxes instead of flat quads), lod (skip layers thinner than a pixel),
     //        split (hollow slices as strips round their hole), cheap (shorter shadow walk, fewer occlusion samples), impostors (items drawn as sprites: needs the depth test and the parallel camera), heat (0 off, 1 written, 2 covered), measure, scale (canvas pixels per
     //        internal pixel), shadows, ao, bloom, water (palette index), time (seconds),
-    //        light { sun, sunCol, skyCol, bounceCol, hazeCol, hazeK, glow, exposure, outer, cloud },
+    //        light { sun, sunCol, skyCol, bounceCol, hazeCol, hazeK, glow, exposure, outer, cloud,
+    //        ambientSat, keySat, keepColour (both models: see AMBIENT SATURATION) },
     //        lamps [[x, y, z, reach, r, g, b, occlude, halo]] (up to 256), lampCap (roll off the lights' sum: 0 off),
     //        cones [[x, y, z, range, dx, dy, dz, half angle, r, g, b, beam]] (up to 16), coneBlockers [[x, y, radius, height]],
     //        coneTable (instead of coneBlockers: the shadow tables themselves, ${BINS} x 16 RGBA bytes: per bin the
@@ -1795,7 +1839,16 @@
       // counts each frame, so a game with its own floor (whose code is most of the build) makes one program per floor,
       // not eight. A switched-off part costs a branch, not its work (measured in the README).
       const one = night && !!env.oneProgram;
-      const pl = night ? nightProgram(one || !!ns, rowsOn, !!gmTex, !!lmTex, one || !!nr, hmTwo, env.floor || null, !!SF, !!OC, one || DC) : lightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!HD, !!nr, hmTwo, film, !!SF, !!OC, DC), u = pl.u, sun = env.sun;
+      // ambient saturation (both models, see SAT): light.ambientSat (1: full colour), light.keySat (ambientSat if not
+      // given), light.keepColour (palette indices whose pixels keep their colour in the fill and the key). Its own
+      // build while either is below 1.
+      const aSat = env.ambientSat !== undefined ? Math.max(0, Math.min(1, env.ambientSat)) : 1, kSat = env.keySat !== undefined ? Math.max(0, Math.min(1, env.keySat)) : aSat, satOn = aSat < 1 || kSat < 1;
+      const pl = night ? nightProgram(one || !!ns, rowsOn, !!gmTex, !!lmTex, one || !!nr, hmTwo, env.floor || null, !!SF, !!OC, one || DC, satOn) : lightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!HD, !!nr, hmTwo, film, !!SF, !!OC, DC, satOn), u = pl.u, sun = env.sun;
+      if (satOn) {
+        keepBits.fill(0); const K = env.keepColour || [];
+        for (let i = 0; i < K.length; i++) { const k = K[i] | 0; if (k > 0 && k < 256) keepBits[k >> 5] |= 1 << (k & 31); }
+        gl.useProgram(pl.p); gl.uniform2f(u.u_sat, aSat, kSat); gl.uniform4uiv(u.u_keep, keepBits);
+      }
       if (DC || (one && u.u_dec)) { gl.useProgram(pl.p); gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, DC ? decTex : blankTex); gl.uniform1i(u.u_dec, 11); gl.uniform1f(u.u_decOn, DC ? 1 : 0); gl.activeTexture(gl.TEXTURE0); }
       if (OC) {
         gl.useProgram(pl.p); const st = OC.step || occCell * 0.75;
