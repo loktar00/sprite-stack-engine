@@ -825,6 +825,22 @@ frames at 1, which is the noise of the measurement. In the demo: `?sat=0` (with
 `&view=street&tod=1&horde=9&lights=18&cones=9&lightmap=1` for the convoy at dusk, as above), `?keysat=1`,
 `?keep=tile1,tile2,tile3,tile4,ridge`.
 
+### Wet floors that reflect
+
+`opt.mirror: { strength, light, glow, fade, above, res }` draws this frame's slices a second time with the camera's
+matrix reflected about the floor (`opt.ground`), depth-tested, into a target of their own at half the picture's size
+(`res: 2`; 1 for full size), and the light pass adds it to wet pixels: the day model's water, and the night model's
+floor where the game's `floorAt` reports `wet`. A reflected slice is not lit: it is its palette colour times a flat
+level (`light`, 0.3; `light.ambientSat` applies) plus its glow at full colour (`glow`, 1), so lamps, fires and
+glowing things read in a dark wet floor; it fades with its height over the floor (`fade`, 24 art pixels) and is left
+out within `above` of it (1.5 art pixels: the floor is not reflected in itself). `strength` (0.5) times the pixel's
+wetness is how much is added. Flat slices only: voxel boxes and impostors are reflected as flat slices or not at all.
+The light pass reads it in its own build (warm it with `E.warm({ mirror: true, ... })`); without `opt.mirror` nothing
+changes, pixel for pixel. It costs about another slice pass at a quarter of the pixels: on an RTX 5090 shared with
+another job, at 1920 x 1080, the street view with the convoy went from 6.1 to 6.7 ms at dusk and 4.9 to 6.3 ms at
+night (loosely: the box was busy), the overview 0 to 0.3 ms; at full size (`res: 1`) the street at dusk went from
+5.6 to 7.3 ms. `?mirror=0.6` in the demo (`&view=bridge` looks at the stream).
+
 ### Quality above the default
 
 `opt.quality` (all optional) turns the picture up past the engine's usual look, for desktop GPUs; a game maps

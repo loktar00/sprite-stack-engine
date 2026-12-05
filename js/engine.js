@@ -143,6 +143,28 @@
     o1 = vec4(hi / 255.0, (h - hi * 256.0) / 255.0, 0.0, 0.0);   // height, 16 bits (the other two are voxel mode's)
     G2_WRITE(v_row, tc, v_cs);
   }`;
+  // THE MIRROR PASS (opt.mirror): the slice list drawn again with the camera's matrix reflected about the floor
+  // (z -> 2 * ground - z), into a half-size colour target with its own depth test, for wet floors to mix in. A
+  // reflected slice is not lit: its palette colour times a flat level (mirror.light), with ambientSat applied, plus
+  // its glow at full colour (mirror.glow), fading out with its height over the floor (mirror.fade, world units).
+  const FS_MIRROR = `#version 300 es
+  precision highp float;
+  uniform sampler2D u_atlas, u_pal; uniform float u_rows;
+  uniform vec4 u_mk;          // flat light level, glow strength, the floor's height, the height over which it fades
+  uniform vec2 u_msat;        // light.ambientSat (1: full colour), how far over the floor a slice must be to be reflected (mirror.above)
+  in vec2 v_uv; flat in vec4 v_rect; flat in vec2 v_cs; in float v_h; flat in float v_fade, v_row;
+  out vec4 o;
+  ${FADED}
+  void main() {
+    if (faded(v_fade) || v_h < u_mk.z + u_msat.y) discard;      // (the floor itself is not reflected in itself)
+    ivec2 tc = ivec2(clamp(v_uv, v_rect.xy, v_rect.xy + v_rect.zw - 0.001));
+    vec4 t = texelFetch(u_atlas, tc, 0);
+    if (t.r == 0.0) discard;
+    vec4 p = texelFetch(u_pal, ivec2(int(t.r * 255.0 + 0.5), int(min(v_row, u_rows - 1.0))), 0);
+    vec3 c = p.rgb * u_mk.x; c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, u_msat.x);
+    float k = exp(-(v_h - u_mk.z) / max(u_mk.w, 1e-3));
+    o = vec4((c + p.rgb * p.a * u_mk.y) * k, k);
+  }`;
   const FS_COUNT = `#version 300 es
   precision highp float;
   uniform sampler2D u_atlas; uniform int u_all; uniform float u_unit;   // u_unit: what one fragment adds
@@ -352,6 +374,12 @@
   #define SAT_FILL(c) (c)
   #define SAT_KEY(c) (c)
   #endif`;
+  // the mirror pass's picture over this pixel (see FS_MIRROR), times how wet the pixel is and mirror.strength
+  const MIRROR = `
+  #if MIRROR_ON
+  uniform sampler2D u_mir; uniform float u_mirK;
+  vec3 mirrorAt(float wet) { return texture(u_mir, gl_FragCoord.xy / vec2(textureSize(u_g0, 0))).rgb * clamp(wet, 0.0, 1.0) * u_mirK; }
+  #endif`;
   // DECALS (E.decal): soft marks on the ground (a pool of oil, a scorch, a stain) with a smooth alpha edge, from an
   // atlas the game gives (E.setDecalAtlas). Each is a quad lying flat at its height, drawn after the slice pass into
   // a screen-sized colour target (premultiplied, blended in order); a pixel takes it only where the slice pass left
@@ -399,6 +427,7 @@
   #define OCC_ON 0
   #define DECAL_ON 0
   #define SAT_ON 0
+  #define MIRROR_ON 0
   uniform sampler2D u_g0, u_g1, u_pal, u_hm, u_cone;
   #if DECAL_ON
   uniform sampler2D u_dec;    // the decals over this pixel (premultiplied colour, alpha)
@@ -438,6 +467,7 @@
   uniform float u_lampCap;    // 0: lights add up freely; above 0 their sum is rolled off per pixel (many lights, no white-out)
   uniform vec4 u_blob[${BLOBS}]; uniform float u_blobLow[${BLOBS}]; uniform int u_nblob;
   ${SAT}
+  ${MIRROR}
   in vec2 v_uv; out vec4 o;
 
   float land(vec2 p) { return textureLod(u_hm, (p - u_hmBox.xy) / u_hmBox.zw, 0.0).r * u_hmK.x; }      // smoothed between cells
@@ -661,6 +691,9 @@
     if (wet) {                                              // water also mirrors the sky and glints
       vec3 v = normalize(u_eye - p), hv = normalize(u_sun + v);
       col = col * 0.75 + SAT_FILL(u_skyCol * 0.3) + SAT_KEY(u_sunCol * pow(max(dot(n, hv), 0.0), 120.0) * sh);
+#if MIRROR_ON
+      col += mirrorAt(1.0);                                 // what stands over the water, reflected (opt.mirror)
+#endif
     }
     // POINT LIGHTS: they fall off to nothing at their reach. The first eight are uniforms (no texture read for the
     // common case); the rest are read from the table: rows 0 position and reach, 1 colour and
@@ -784,6 +817,7 @@
   #define OCC_ON 0
   #define DECAL_ON 0
   #define SAT_ON 0
+  #define MIRROR_ON 0
   uniform sampler2D u_g0, u_g1, u_pal, u_hm, u_cone;
   #if DECAL_ON
   uniform sampler2D u_dec; uniform float u_decOn;      // u_decOn: 0 when this frame has no decals (the one-program build)
@@ -817,6 +851,7 @@
   uniform vec4 u_qual2;       // the moon walk's growth per step, occlusion directions, penumbra scale
   uniform float u_time, u_ground;
   ${SAT}
+  ${MIRROR}
   in vec2 v_uv; out vec4 o;
 
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -1024,6 +1059,9 @@
     vec2 sat = satOf(g0.r); vec3 cf = alb * (mix(u_earthCol, u_skyCol, n.z * 0.5 + 0.5) * ao); col = desat(cf, sat.x) + desat(col - cf, sat.y);
 #endif
     if (wet > 0.5) { vec3 v = -ray, hv = (u_moon + v) / max(length(u_moon + v), 1e-4); col = col * 0.5 + SAT_FILL(u_skyCol * 0.2) + SAT_KEY(u_moonCol * pow(max(dot(n, hv), 0.0001), 90.0) * sh * 0.55); }
+#if MIRROR_ON
+    if (wet > 0.0) col += mirrorAt(wet);                    // what stands over a wet floor, reflected (opt.mirror)
+#endif
 
     // POINT LIGHTS: the first eight from uniforms, the rest from the table
     vec3 irr = vec3(0.0), warm = vec3(0.0), spec = vec3(0.0), halo = vec3(0.0);
@@ -1327,14 +1365,14 @@
       return variant('g' + kind + on.join(), kind === 'v' ? VS_VOXEL : kind === 'i' ? VS_IMP : VS_SLICE, kind === 'v' ? FS_GVOXEL : kind === 'i' ? FS_GIMP : FS_G, on);
     }
     // the light pass for a set of features
-    function lightProgram(cones, rows, ground, lightMap, hdr, rings, two, film, self, occ, dec, sat) {
-      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], hdr ? ['HDR_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], film ? ['FILM_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : [], sat ? ['SAT_ON'] : []);
+    function lightProgram(cones, rows, ground, lightMap, hdr, rings, two, film, self, occ, dec, sat, mir) {
+      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], hdr ? ['HDR_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], film ? ['FILM_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : [], sat ? ['SAT_ON'] : [], mir ? ['MIRROR_ON'] : []);
       return on.length ? variant('l' + on.join(), VS_FULL, FS_LIGHT, on) : pLight;
     }
     // the night model for a set of features, and a game's floor (GLSL source, or none)
     const floors = [];
-    function nightProgram(cones, rows, ground, lightMap, rings, two, floor, self, occ, dec, sat) {
-      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], floor ? ['FLOOR_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : [], sat ? ['SAT_ON'] : []);
+    function nightProgram(cones, rows, ground, lightMap, rings, two, floor, self, occ, dec, sat, mir) {
+      const on = (cones ? ['CONES_ON'] : []).concat(rows ? ['ROWS_ON'] : [], ground ? ['GROUND_ON'] : [], lightMap ? ['LIGHTMAP_ON'] : [], rings ? ['RINGS_ON'] : [], two ? ['TWO_ON'] : [], floor ? ['FLOOR_ON'] : [], self ? ['SELF_ON'] : [], occ ? ['OCC_ON'] : [], dec ? ['DECAL_ON'] : [], sat ? ['SAT_ON'] : [], mir ? ['MIRROR_ON'] : []);
       let fi = floor ? floors.indexOf(floor) : -1; if (floor && fi < 0) { floors.push(floor); fi = floors.length - 1; }
       return variant('n' + on.join() + '|' + fi, VS_FULL, floor ? FS_NIGHT.replace('FLOOR_SOURCE', floor) : FS_NIGHT, on);
     }
@@ -1443,10 +1481,11 @@
       startOnly = async;
       if (!warmFbo) { warmFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, warmFbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE), 0); gl.bindTexture(gl.TEXTURE_2D, null); }      // (unbound, or the programs would sample their own target)
       const night = !!f.night && floatOK, film = (night || !!f.post) && floatOK, hdr = (!!f.hdr || film) && floatOK, progs = [];
-      if (night && f.oneProgram) progs.push(nightProgram(true, !!f.rows, !!f.groundMap, !!f.lightMap, true, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, true, !!f.sat));      // (light.oneProgram: the one build)
+      if (night && f.oneProgram) progs.push(nightProgram(true, !!f.rows, !!f.groundMap, !!f.lightMap, true, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, true, !!f.sat, !!f.mirror));      // (light.oneProgram: the one build)
       else [false, !!f.cones].forEach(function (c, i) { if (i && !c) return; [false, !!f.rings].forEach(function (r, j) { if (j && !r) return;
-        progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals, !!f.sat) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals, !!f.sat)); }); });
+        progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals, !!f.sat, !!f.mirror) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals, !!f.sat, !!f.mirror)); }); });
       if (f.decals) progs.push(pDecal);
+      if (f.mirror) { if (!pMirror) pMirror = program(VS_SLICE, FS_MIRROR); progs.push(pMirror); }
       if (film) progs.push(variant('knee', VS_FULL, FS_KNEE, []), variant('down', VS_FULL, FS_DOWN, []), variant('film', VS_FULL, FS_FILM, []));
       if (film && (f.fringe || f.warm)) progs.push(filmProgram(!!f.fringe, !!f.warm));      // (post.fringe, post.warm other than 1)
       if (f.rows || f.self) progs.push(gProgram('f', !!f.rows, !!f.self), gProgram('v', !!f.rows, !!f.self), gProgram('i', !!f.rows, !!f.self));
@@ -1539,6 +1578,32 @@
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, decN);
       gl.disable(gl.BLEND); gl.activeTexture(gl.TEXTURE0); E.stats.decals = decN;
       return true;
+    }
+    // THE MIRROR PASS (opt.mirror: { strength (0.5), light (0.3), glow (1), fade (24 art pixels), res (2: half size) }):
+    // the instances of this frame's slice pass drawn again with the matrix reflected about opt.ground, depth-tested,
+    // into a target of their own that the light pass mixes into wet floors (see FS_MIRROR). Flat slices only (voxel
+    // boxes and impostors are not reflected). Returns the target, or null.
+    let mirTex = null, mirFbo = null, mirW = 0, mirH = 0, pMirror = null;      // (its program is made when first used, or by E.warm({ mirror }))
+    function drawMirror(M, opt, n, env) {
+      const MO = opt.mirror, d = Math.max(1, Math.min(4, Math.round(MO.res || 2))), w = Math.max(1, Math.round(iw / d)), h = Math.max(1, Math.round(ih / d)), g = opt.ground || 0, U = opt.unit || 1;
+      if (!mirFbo || mirW !== w || mirH !== h) {
+        mirTex = texture(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.LINEAR); mirFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, mirFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, mirTex, 0);
+        const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+        mirW = w; mirH = h;
+      }
+      // z -> 2g - z (column-major), after the camera's own matrix
+      if (!pMirror) pMirror = program(VS_SLICE, FS_MIRROR);
+      const R = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 2 * g, 1]), vp = mul(M.vp, R), u = pMirror.u;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, mirFbo); gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(pMirror.p); gl.uniformMatrix4fv(u.u_vp, false, vp); gl.uniform1f(u.u_guard, opt.guard ? 1 / h : 0);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, opt.atlas); gl.uniform1i(u.u_atlas, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, palTex); gl.uniform1i(u.u_pal, 1); gl.uniform1f(u.u_rows, palRows);
+      gl.uniform4f(u.u_mk, MO.light !== undefined ? MO.light : 0.3, MO.glow !== undefined ? MO.glow : 1, g, MO.fade !== undefined ? MO.fade : 24 * U);
+      gl.uniform2f(u.u_msat, env.ambientSat !== undefined ? Math.max(0, Math.min(1, env.ambientSat)) : 1, MO.above !== undefined ? MO.above : 1.5 * U);
+      gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+      gl.disable(gl.DEPTH_TEST); gl.activeTexture(gl.TEXTURE0); gl.viewport(0, 0, iw, ih);
+      return mirTex;
     }
     // THE OCCUPANCY (optional, opt.occ): a 3D texture of how full each cell of the scene is, one byte a cell, x fastest
     // then y then z, over box [x0, y0, z0, width, depth, height] (Art.Occupancy builds it); patchOccupancy changes a
@@ -1864,6 +1929,7 @@
       const HD = (opt.hdr || night || opt.post) && floatOK ? hdrTargets() : null; let litT = HD ? HD.lit : lit; const litF = HD ? HD.fbo : fboLit, bl = HD ? HD.bloom : bloom, blF = HD ? HD.fboBloom : fboBloom;
       const OC = opt.occ && occTex ? opt.occ : null;
       const DC = drawDecals(M, opt);
+      const MI = opt.mirror && !opt.heat ? drawMirror(M, opt, n, env) : null;      // (opt.mirror: see THE MIRROR PASS)
       // light.oneProgram (night): one build with the cones, rings and decals compiled in, switched on and off by their
       // counts each frame, so a game with its own floor (whose code is most of the build) makes one program per floor,
       // not eight. A switched-off part costs a branch, not its work (measured in the README).
@@ -1872,12 +1938,13 @@
       // given), light.keepColour (palette indices whose pixels keep their colour in the fill and the key). Its own
       // build while either is below 1.
       const aSat = env.ambientSat !== undefined ? Math.max(0, Math.min(1, env.ambientSat)) : 1, kSat = env.keySat !== undefined ? Math.max(0, Math.min(1, env.keySat)) : aSat, satOn = aSat < 1 || kSat < 1;
-      const pl = night ? nightProgram(one || !!ns, rowsOn, !!gmTex, !!lmTex, one || !!nr, hmTwo, env.floor || null, !!SF, !!OC, one || DC, satOn) : lightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!HD, !!nr, hmTwo, film, !!SF, !!OC, DC, satOn), u = pl.u, sun = env.sun;
+      const pl = night ? nightProgram(one || !!ns, rowsOn, !!gmTex, !!lmTex, one || !!nr, hmTwo, env.floor || null, !!SF, !!OC, one || DC, satOn, !!MI) : lightProgram(!!ns, rowsOn, !!gmTex, !!lmTex, !!HD, !!nr, hmTwo, film, !!SF, !!OC, DC, satOn, !!MI), u = pl.u, sun = env.sun;
       if (satOn) {
         keepBits.fill(0); const K = env.keepColour || [];
         for (let i = 0; i < K.length; i++) { const k = K[i] | 0; if (k > 0 && k < 256) keepBits[k >> 5] |= 1 << (k & 31); }
         gl.useProgram(pl.p); gl.uniform2f(u.u_sat, aSat, kSat); gl.uniform4uiv(u.u_keep, keepBits);
       }
+      if (MI) { gl.useProgram(pl.p); gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, MI); gl.uniform1i(u.u_mir, 12); gl.uniform1f(u.u_mirK, opt.mirror.strength !== undefined ? opt.mirror.strength : 0.5); gl.activeTexture(gl.TEXTURE0); }
       if (DC || (one && u.u_dec)) { gl.useProgram(pl.p); gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, DC ? decTex : blankTex); gl.uniform1i(u.u_dec, 11); gl.uniform1f(u.u_decOn, DC ? 1 : 0); gl.activeTexture(gl.TEXTURE0); }
       if (OC) {
         gl.useProgram(pl.p); const st = OC.step || occCell * 0.75;
