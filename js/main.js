@@ -114,7 +114,7 @@
   }
   // the optional builds of the shaders this page will use, made now rather than on the first frame that needs each
   // (?nowarm=1 leaves them to be made when first needed, to measure the hitch that saves)
-  if (!Q.has('nowarm')) E.warm({ fringe: Q.has('fringe'), sat: !!SATQ && (SATQ.ambientSat < 1 || SATQ.keySat < 1), oneProgram: Q.has('oneprog'), decals: NDEC > 0, occ: !!OCC, self: SELF, night: NIGHT, cones: num('cones', 0) > 0, rings: num('rings', 0) > 0, rows: Q.has('rows'), groundMap: Q.has('groundmap'), lightMap: Q.has('lightmap'), hdr: Q.has('hdr') });
+  if (!Q.has('nowarm')) E.warm({ warm: Q.has('warm') && num('warm', 1) !== 1, fringe: Q.has('fringe'), sat: !!SATQ && (SATQ.ambientSat < 1 || SATQ.keySat < 1), oneProgram: Q.has('oneprog'), decals: NDEC > 0, occ: !!OCC, self: SELF, night: NIGHT, cones: num('cones', 0) > 0, rings: num('rings', 0) > 0, rows: Q.has('rows'), groundMap: Q.has('groundmap'), lightMap: Q.has('lightmap'), hdr: Q.has('hdr') });
   // Stacks that stand in many places and never change (trees, tufts, graves, poles) can be drawn as impostors.
   const often = {}; LAYOUT.forEach(function (l) { often[l.n] = (often[l.n] || 0) + 1; });
   const IMPOSTORS = SETS.map(function (S) { return DEFS.filter(function (d) { return often[d.name] >= 5 && !d.ground && !d.wheat; }).map(function (d) { return S.stacks[d.name]; }); });
@@ -486,6 +486,8 @@
       RO.light = NIGHT_LIGHT; RO.lampCap = 0.55; RO.post = { bloom: 0.4, vignette: 0.42, grain: 0.012, exposure: 1.8, grade: [0.26, 0.012, 1.16, 1], knee: 1.6, dof: [cam.mode === 'persp' ? cam.dist : 600, cam.mode === 'persp' ? cam.dist * 0.6 : 400, 0.5, 0.35] };
       RO.contacts = walkers.slice(0, 8).map(function (k) { const P = Rig.pose(k.rig); return [P.x * SCALE, P.y * SCALE, 4.5, 0.5]; });
       if (Q.has('fringe')) RO.post.fringe = num('fringe', 0);      // ?fringe=2: the lens's colour fringe (post.fringe), two internal pixels at the corners
+      if (Q.has('warm')) RO.post.warm = num('warm', 1);      // ?warm=0: no warm cast on the highlights (post.warm); with ?sat=0&keysat=0 and grade[3] 0, shade is pure grey
+      if (Q.has('warm')) RO.post.grade[3] = 0;
     }
     if (SATQ) RO.light = Object.assign({}, RO.light, SATQ);
     E.render(UNIT !== 1 ? inUnits(RO, UNIT) : RO);

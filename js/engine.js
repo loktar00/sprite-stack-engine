@@ -1180,6 +1180,13 @@
   const FS_FILM = `#version 300 es
   precision highp float;
   #define FRINGE_ON 0
+  #define WARM_ON 0
+  #if WARM_ON
+  uniform float u_warm;        // post.warm: how much of the warm cast on highlights (1 as it always was, 0 none)
+  #define WARM_K * u_warm
+  #else
+  #define WARM_K
+  #endif
   uniform sampler2D u_tex, u_bloom, u_dof; uniform vec2 u_size;
   uniform vec4 u_k;            // bloom strength, vignette, grain, exposure
   uniform vec4 u_focus;        // focus distance, its depth, the screen row of the tilt-shift band (0..1, below 0: none), strength
@@ -1216,7 +1223,7 @@
     c = mix(c, c * c * (3.0 - 2.0 * c), u_grade.x);
     float l = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(l), c, u_grade.z);
-    c += vec3(0.025, 0.01, -0.02) * smoothstep(0.35, 1.0, l) + vec3(-0.01, 0.0, 0.028) * u_grade.w * (1.0 - smoothstep(0.0, 0.25, l)) * smoothstep(0.0, 0.05, l);
+    c += vec3(0.025, 0.01, -0.02) * smoothstep(0.35, 1.0, l) WARM_K + vec3(-0.01, 0.0, 0.028) * u_grade.w * (1.0 - smoothstep(0.0, 0.25, l)) * smoothstep(0.0, 0.05, l);
     vec2 d = v_uv - 0.5; c *= 1.0 - u_k.y * dot(d, d) * 1.8;
     c += (hash(gl_FragCoord.xy + fract(u_time * 7.13) * 91.7) - 0.5) * u_k.z;
     o = vec4(clamp(c, 0.0, 1.0), 1.0);
@@ -1331,6 +1338,11 @@
       let fi = floor ? floors.indexOf(floor) : -1; if (floor && fi < 0) { floors.push(floor); fi = floors.length - 1; }
       return variant('n' + on.join() + '|' + fi, VS_FULL, floor ? FS_NIGHT.replace('FLOOR_SOURCE', floor) : FS_NIGHT, on);
     }
+    // the film post, with the lens fringe (post.fringe) and a warm cast other than 1 (post.warm) each its own build
+    function filmProgram(fringe, warm) {
+      const on = (fringe ? ['FRINGE_ON'] : []).concat(warm ? ['WARM_ON'] : []);
+      return variant(on.length ? 'film' + on.join() : 'film', VS_FULL, FS_FILM, on);
+    }
     const pBright = program(VS_FULL, FS_BRIGHT), pBlur = program(VS_FULL, FS_BLUR), pPost = program(VS_FULL, FS_POST);
 
     // the four corners of a quad (one small buffer, shared), the instance buffer, and their vertex arrays
@@ -1436,7 +1448,7 @@
         progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals, !!f.sat) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals, !!f.sat)); }); });
       if (f.decals) progs.push(pDecal);
       if (film) progs.push(variant('knee', VS_FULL, FS_KNEE, []), variant('down', VS_FULL, FS_DOWN, []), variant('film', VS_FULL, FS_FILM, []));
-      if (film && f.fringe) progs.push(variant('filmf', VS_FULL, FS_FILM, ['FRINGE_ON']));      // (post.fringe)
+      if (film && (f.fringe || f.warm)) progs.push(filmProgram(!!f.fringe, !!f.warm));      // (post.fringe, post.warm other than 1)
       if (f.rows || f.self) progs.push(gProgram('f', !!f.rows, !!f.self), gProgram('v', !!f.rows, !!f.self), gProgram('i', !!f.rows, !!f.self));
       if (hdr && !film) progs.push(variant('bh', VS_FULL, FS_BRIGHT, ['HDR_ON']), variant('ph', VS_FULL, FS_POST, ['HDR_ON']));
       startOnly = false;
@@ -1796,7 +1808,7 @@
     //        final (function (gl, ctx): a game's pass over the lit picture before bloom and post, see THE FINAL HOOK),
     //        occ ({ steps (32), step (3/4 of a cell), strength (1.2), start (a cell) }: the occupancy march, see setOccupancy),
     //        post ({ dof: [focus, depth, row, strength], grade: [contrast, black, saturation, shadow blue], grain,
-    //        vignette, exposure, bloom, knee, fringe (internal pixels at the corners) }: the film post, on the half-float picture),
+    //        vignette, exposure, bloom, knee, fringe (internal pixels at the corners), warm (the warm cast on highlights, 1) }: the film post, on the half-float picture),
     //        lightMapScale (the light map's strength this frame: 1 if not given, 0 by day),
     //        rings [[x, y, z, radius, width, r, g, b, glow, lift]] (up to 8: a band of light round a centre, an expanding pulse),
     //        blobs [[x, y, top, radius, bottom]], fx (function (gl, M, size): draws into the lit picture, see the README) }
@@ -1982,8 +1994,8 @@
       if (ss) gl.viewport(0, 0, W, H); else gl.viewport((W - iw * scale) >> 1, (H - ih * scale) >> 1, iw * scale, ih * scale); gl.activeTexture(gl.TEXTURE0);
       if (opt.heat) { gl.useProgram(pHeat.p); gl.bindTexture(gl.TEXTURE_2D, countTex); gl.uniform1i(pHeat.u.u_count, 0); gl.uniform1i(pHeat.u.u_channel, opt.heat - 1); gl.uniform1f(pHeat.u.u_unit, UNIT); }
       else if (film) {
-        const fr = PO.fringe > 0, pp = fr ? variant('filmf', VS_FULL, FS_FILM, ['FRINGE_ON']) : variant('film', VS_FULL, FS_FILM, []), gr = PO.grade || [0, 0, 1.12, 1], fo = PO.dof || [30, 12, -1, 0];
-        gl.useProgram(pp.p); gl.bindTexture(gl.TEXTURE_2D, litT); gl.uniform1i(pp.u.u_tex, 0); if (fr) gl.uniform1f(pp.u.u_fringe, PO.fringe);
+        const fr = PO.fringe > 0, wm = PO.warm !== undefined && PO.warm !== 1, pp = filmProgram(fr, wm), gr = PO.grade || [0, 0, 1.12, 1], fo = PO.dof || [30, 12, -1, 0];
+        gl.useProgram(pp.p); gl.bindTexture(gl.TEXTURE_2D, litT); gl.uniform1i(pp.u.u_tex, 0); if (fr) gl.uniform1f(pp.u.u_fringe, PO.fringe); if (wm) gl.uniform1f(pp.u.u_warm, Math.max(0, PO.warm));
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bl[0]); gl.uniform1i(pp.u.u_bloom, 1);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, HD.dof[0]); gl.uniform1i(pp.u.u_dof, 2);
         gl.uniform2f(pp.u.u_size, iw, ih);

@@ -760,6 +760,11 @@ with `E.warm({ post: true, fringe: true })`); without it the post is the shader 
 pixel for pixel. It is two texture reads a canvas pixel: on the night convoy at 1920 x 1080 (an RTX 5090 shared with
 another job) fringe 2 against none was within the noise of the measurement. `?night=1&fringe=2` in the demo.
 
+`post.warm` (1 if not given) is how much of the grade's warm cast on highlights to keep; 0 takes it out, so with
+`grade[3]` (shadow blue) at 0 the post adds no hue at all, and a picture made grey by `light.ambientSat` stays
+exactly grey. Other than 1 it is its own build (`E.warm({ post: true, warm: true })`); at 1 the post is the shader
+it was. `?night=1&sat=0&keysat=0&warm=0` in the demo.
+
 **One program per floor.** Each combination of cones, rings and decals is its own build of the night pass, and a
 game's floor code goes into every one, so a long floor is compiled up to eight times. `light.oneProgram: true` makes
 one build with all three compiled in, switched off by their counts on frames that have none (the loops end on their
