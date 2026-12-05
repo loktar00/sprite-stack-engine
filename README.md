@@ -841,6 +841,19 @@ another job, at 1920 x 1080, the street view with the convoy went from 6.1 to 6.
 night (loosely: the box was busy), the overview 0 to 0.3 ms; at full size (`res: 1`) the street at dusk went from
 5.6 to 7.3 ms. `?mirror=0.6` in the demo (`&view=bridge` looks at the stream).
 
+**Particles in the reflection.** `mirror.fx: true` calls the game's `opt.fx` a second time while the mirror's target
+is bound, as `fx(gl, Mr, { w, h, hdr: false, mirror: { ground, fade } })`: `Mr` is the frame's matrices with `vp`
+reflected about the floor (it flips the winding: draw without face culling), the mirror's depth buffer is attached,
+and `ctx.mirror` says which call it is, so the same particle code draws fire, shots and sparks into the water and may
+fade them by their height over `ground`.
+
+**Streaks.** `mirror.streak: true` or `{ strength (0.5), width (2 art pixels), length (0.6) }`: under every point
+light and cone, a soft streak on wet pixels along the line on the ground from under the light towards the eye (so it
+stands upright on screen), from where the light's reflection lands, falling off across over `width` and along over
+`length` times the light's reach (a quarter of that on the far side), in the light's colour times the wetness. Its own
+build (`E.warm({ mirror: true, streak: true })`). It costs only wet pixels a few operations per light: with the
+stream in view and the convoy's lights, within the noise. `&streak=0.6` with `?mirror` in the demo.
+
 ### Quality above the default
 
 `opt.quality` (all optional) turns the picture up past the engine's usual look, for desktop GPUs; a game maps

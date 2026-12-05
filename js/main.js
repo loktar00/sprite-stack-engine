@@ -47,7 +47,7 @@
   // theirs (light.keepColour)
   const SATQ = Q.has('sat') || Q.has('keysat') ? { ambientSat: num('sat', 1), keySat: num('keysat', num('sat', 1)),
     keepColour: (Q.get('keep') || '').split(',').filter(Boolean).map(function (k) { return isNaN(k) ? pal.names[k] : Number(k); }) } : null;
-  const MIRRORQ = Q.has('mirror') ? { strength: num('mirror', 0.6), res: num('mirrorres', 2) } : null;
+  const MIRRORQ = Q.has('mirror') ? { strength: num('mirror', 0.6), res: num('mirrorres', 2), streak: Q.has('streak') ? { strength: num('streak', 0.5) } : null } : null;      // ?streak=0.5: the lights' streaks on wet ground (mirror.streak)
   const NIGHT = Q.has('night'), mEl = 0.42, mAz = Math.atan2(-0.6, 0.8);
   const NIGHT_LIGHT = { model: 'night', moon: [Math.cos(mEl) * Math.cos(mAz), Math.cos(mEl) * Math.sin(mAz), Math.sin(mEl)], moonCol: [0.92, 1.12, 1.55], skyCol: [0.075, 0.115, 0.19],
     earthCol: [0.035, 0.032, 0.03], fogCol: [0.032, 0.052, 0.088], fog: [0.0025, 0.03, 0.08], emissive: 3.5, fogNear: 120, rim: 0.9, rimWarm: 0.05, floorCol: [0.07, 0.065, 0.05], oneProgram: Q.has('oneprog') };      // ?oneprog=1: light.oneProgram
@@ -115,7 +115,7 @@
   }
   // the optional builds of the shaders this page will use, made now rather than on the first frame that needs each
   // (?nowarm=1 leaves them to be made when first needed, to measure the hitch that saves)
-  if (!Q.has('nowarm')) E.warm({ mirror: !!MIRRORQ, warm: Q.has('warm') && num('warm', 1) !== 1, fringe: Q.has('fringe'), sat: !!SATQ && (SATQ.ambientSat < 1 || SATQ.keySat < 1), oneProgram: Q.has('oneprog'), decals: NDEC > 0, occ: !!OCC, self: SELF, night: NIGHT, cones: num('cones', 0) > 0, rings: num('rings', 0) > 0, rows: Q.has('rows'), groundMap: Q.has('groundmap'), lightMap: Q.has('lightmap'), hdr: Q.has('hdr') });
+  if (!Q.has('nowarm')) E.warm({ mirror: !!MIRRORQ, streak: !!MIRRORQ && Q.has('streak'), warm: Q.has('warm') && num('warm', 1) !== 1, fringe: Q.has('fringe'), sat: !!SATQ && (SATQ.ambientSat < 1 || SATQ.keySat < 1), oneProgram: Q.has('oneprog'), decals: NDEC > 0, occ: !!OCC, self: SELF, night: NIGHT, cones: num('cones', 0) > 0, rings: num('rings', 0) > 0, rows: Q.has('rows'), groundMap: Q.has('groundmap'), lightMap: Q.has('lightmap'), hdr: Q.has('hdr') });
   // Stacks that stand in many places and never change (trees, tufts, graves, poles) can be drawn as impostors.
   const often = {}; LAYOUT.forEach(function (l) { often[l.n] = (often[l.n] || 0) + 1; });
   const IMPOSTORS = SETS.map(function (S) { return DEFS.filter(function (d) { return often[d.name] >= 5 && !d.ground && !d.wheat; }).map(function (d) { return S.stacks[d.name]; }); });
