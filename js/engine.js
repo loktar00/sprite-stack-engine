@@ -1174,8 +1174,12 @@
   //               soft parts keep square pixels
   //   tone        a filmic curve (ACES fitted), exposure first; then the grade: black point, an S-curve for
   //               contrast, saturation, blue in the shadows; a vignette; grain per canvas pixel
+  //   fringe      (post.fringe, its own build) a lens's colour fringe: red read further out from the middle of the
+  //               frame, blue further in, by whole internal pixels that grow with the square of the distance from the
+  //               middle (post.fringe of them at the corners), so the edges of the frame split crisply, not blurred
   const FS_FILM = `#version 300 es
   precision highp float;
+  #define FRINGE_ON 0
   uniform sampler2D u_tex, u_bloom, u_dof; uniform vec2 u_size;
   uniform vec4 u_k;            // bloom strength, vignette, grain, exposure
   uniform vec4 u_focus;        // focus distance, its depth, the screen row of the tilt-shift band (0..1, below 0: none), strength
@@ -1185,11 +1189,23 @@
   in vec2 v_uv; out vec4 o;
   ${SCRUB}
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+#if FRINGE_ON
+  uniform float u_fringe;
+  // the picture at a canvas uv, read as main reads it: the nearest internal pixel, or (supersampled) four smoothed taps
+  vec3 picture(vec2 uv) {
+    if (u_ss.x < 0.5) return scrub(texelFetch(u_tex, ivec2(clamp(uv * u_size, vec2(0.0), u_size - 1.0)), 0).rgb);
+    return (scrub(texture(u_tex, uv + vec2(-u_ss.y, -u_ss.z)).rgb) + scrub(texture(u_tex, uv + vec2(u_ss.y, -u_ss.z)).rgb) + scrub(texture(u_tex, uv + vec2(-u_ss.y, u_ss.z)).rgb) + scrub(texture(u_tex, uv + vec2(u_ss.y, u_ss.z)).rgb)) * 0.25;
+  }
+#endif
   void main() {
     ivec2 ip = ivec2(min(v_uv * u_size, u_size - 1.0));
     vec4 s = texelFetch(u_tex, ip, 0); vec3 c = scrub(s.rgb);
     if (u_ss.x > 0.5) c = (scrub(texture(u_tex, v_uv + vec2(-u_ss.y, -u_ss.z)).rgb) + scrub(texture(u_tex, v_uv + vec2(u_ss.y, -u_ss.z)).rgb) + scrub(texture(u_tex, v_uv + vec2(-u_ss.y, u_ss.z)).rgb) + scrub(texture(u_tex, v_uv + vec2(u_ss.y, u_ss.z)).rgb)) * 0.25;
     vec2 cuv = (vec2(ip) + 0.5) / u_size;
+#if FRINGE_ON
+    vec2 dp = (cuv - 0.5) * u_size; vec2 fo = floor(dp * (u_fringe * length(dp) / dot(u_size, u_size) * 4.0) + 0.5) / u_size;
+    c.r = picture(v_uv + fo).r; c.b = picture(v_uv - fo).b;
+#endif
     float dz = abs(s.a - u_focus.x) / max(u_focus.y, 0.1), ty = u_focus.z < 0.0 ? 0.0 : abs(cuv.y - u_focus.z);
     float coc = clamp(max(smoothstep(0.6, 2.2, dz), smoothstep(0.3, 0.68, ty) * 0.75) * u_focus.w, 0.0, 1.0);
     c = mix(c, scrub(texture(u_dof, cuv).rgb), coc);
@@ -1420,6 +1436,7 @@
         progs.push(night ? nightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, r, !!f.twoLayer, f.floor || null, !!f.self, !!f.occ, !!f.decals, !!f.sat) : lightProgram(c, !!f.rows, !!f.groundMap, !!f.lightMap, hdr, r, !!f.twoLayer, film, !!f.self, !!f.occ, !!f.decals, !!f.sat)); }); });
       if (f.decals) progs.push(pDecal);
       if (film) progs.push(variant('knee', VS_FULL, FS_KNEE, []), variant('down', VS_FULL, FS_DOWN, []), variant('film', VS_FULL, FS_FILM, []));
+      if (film && f.fringe) progs.push(variant('filmf', VS_FULL, FS_FILM, ['FRINGE_ON']));      // (post.fringe)
       if (f.rows || f.self) progs.push(gProgram('f', !!f.rows, !!f.self), gProgram('v', !!f.rows, !!f.self), gProgram('i', !!f.rows, !!f.self));
       if (hdr && !film) progs.push(variant('bh', VS_FULL, FS_BRIGHT, ['HDR_ON']), variant('ph', VS_FULL, FS_POST, ['HDR_ON']));
       startOnly = false;
@@ -1779,7 +1796,7 @@
     //        final (function (gl, ctx): a game's pass over the lit picture before bloom and post, see THE FINAL HOOK),
     //        occ ({ steps (32), step (3/4 of a cell), strength (1.2), start (a cell) }: the occupancy march, see setOccupancy),
     //        post ({ dof: [focus, depth, row, strength], grade: [contrast, black, saturation, shadow blue], grain,
-    //        vignette, exposure, bloom, knee }: the film post, on the half-float picture),
+    //        vignette, exposure, bloom, knee, fringe (internal pixels at the corners) }: the film post, on the half-float picture),
     //        lightMapScale (the light map's strength this frame: 1 if not given, 0 by day),
     //        rings [[x, y, z, radius, width, r, g, b, glow, lift]] (up to 8: a band of light round a centre, an expanding pulse),
     //        blobs [[x, y, top, radius, bottom]], fx (function (gl, M, size): draws into the lit picture, see the README) }
@@ -1965,8 +1982,8 @@
       if (ss) gl.viewport(0, 0, W, H); else gl.viewport((W - iw * scale) >> 1, (H - ih * scale) >> 1, iw * scale, ih * scale); gl.activeTexture(gl.TEXTURE0);
       if (opt.heat) { gl.useProgram(pHeat.p); gl.bindTexture(gl.TEXTURE_2D, countTex); gl.uniform1i(pHeat.u.u_count, 0); gl.uniform1i(pHeat.u.u_channel, opt.heat - 1); gl.uniform1f(pHeat.u.u_unit, UNIT); }
       else if (film) {
-        const pp = variant('film', VS_FULL, FS_FILM, []), gr = PO.grade || [0, 0, 1.12, 1], fo = PO.dof || [30, 12, -1, 0];
-        gl.useProgram(pp.p); gl.bindTexture(gl.TEXTURE_2D, litT); gl.uniform1i(pp.u.u_tex, 0);
+        const fr = PO.fringe > 0, pp = fr ? variant('filmf', VS_FULL, FS_FILM, ['FRINGE_ON']) : variant('film', VS_FULL, FS_FILM, []), gr = PO.grade || [0, 0, 1.12, 1], fo = PO.dof || [30, 12, -1, 0];
+        gl.useProgram(pp.p); gl.bindTexture(gl.TEXTURE_2D, litT); gl.uniform1i(pp.u.u_tex, 0); if (fr) gl.uniform1f(pp.u.u_fringe, PO.fringe);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bl[0]); gl.uniform1i(pp.u.u_bloom, 1);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, HD.dof[0]); gl.uniform1i(pp.u.u_dof, 2);
         gl.uniform2f(pp.u.u_size, iw, ih);

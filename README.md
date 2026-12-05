@@ -753,6 +753,13 @@ and towards the top and bottom of the frame, every internal pixel still square),
 grade, a vignette and grain. It runs on the half-float picture; with the day model the light pass then writes
 the view distance in alpha too. The night model always uses it.
 
+`post.fringe` adds a lens's colour fringe: red is read further out from the middle of the frame and blue further in,
+by whole internal pixels that grow with the square of the distance from the middle (`fringe` of them at the corners,
+1 to 3 suits), so the edges of the frame split crisply instead of blurring. It is its own build of the post (warm it
+with `E.warm({ post: true, fringe: true })`); without it the post is the shader it was, and the picture is the same
+pixel for pixel. It is two texture reads a canvas pixel: on the night convoy at 1920 x 1080 (an RTX 5090 shared with
+another job) fringe 2 against none was within the noise of the measurement. `?night=1&fringe=2` in the demo.
+
 **One program per floor.** Each combination of cones, rings and decals is its own build of the night pass, and a
 game's floor code goes into every one, so a long floor is compiled up to eight times. `light.oneProgram: true` makes
 one build with all three compiled in, switched off by their counts on frames that have none (the loops end on their
